@@ -4,6 +4,7 @@ import DashboardOutlinedIcon from '@mui/icons-material/DashboardOutlined';
 import PictureAsPdfOutlinedIcon from '@mui/icons-material/PictureAsPdfOutlined';
 import ArticleOutlinedIcon from '@mui/icons-material/ArticleOutlined';
 import { getThreadCanvas } from '../../lib/canvas-api';
+import { canvasTabNeedsHydration } from '../../lib/canvas-tab-hydration';
 import type { DocumentCanvasCitationTarget } from '../../lib/canvas-spec';
 import { buildCanvasWorkspaceDeepLink } from '../../lib/workspace-deep-link.ts';
 import CanvasSandboxFrame from '../canvas/CanvasSandboxFrame';
@@ -75,7 +76,7 @@ export default function ResearchCanvasWorkspace({
   }, [onCanvasTabUpdate, threadId]);
 
   const tabsNeedingHydration = canvasTabs
-    .filter((tab) => !tab.record && !tab.loading)
+    .filter((tab) => canvasTabNeedsHydration(tab))
     .map((tab) => tab.id)
     .join('\0');
 

@@ -1994,6 +1994,98 @@ Use status "completed_with_warnings" and populate gaps when evidence is missing 
     }
 
 
+_TERMINAL_SUBAGENT_HISTORY_STATUSES = frozenset({"completed", "failed", "cancelled", "timed_out"})
+
+
+def _normalize_subagent_history_status(raw: str) -> str:
+    status = str(raw or "failed")
+    if status in _TERMINAL_SUBAGENT_HISTORY_STATUSES:
+        return status
+    if status in {"completed_with_warnings", "skipped"}:
+        return "completed"
+    return "failed"
+
+
+def _work_item_for_packet(packet: Mapping[str, Any], work_items: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    dispatch_id = str(packet.get("dispatch_id") or "")
+    execution_key = str(packet.get("execution_key") or packet.get("work_id") or "")
+    todo_id = str(packet.get("todo_id") or "")
+    for item in work_items:
+        if not isinstance(item, Mapping):
+            continue
+        if (
+            dispatch_id
+            and execution_key
+            and str(item.get("dispatch_id") or "") == dispatch_id
+            and str(item.get("execution_key") or "") == execution_key
+        ):
+            return dict(item)
+    for item in work_items:
+        if not isinstance(item, Mapping):
+            continue
+        todo = item.get("todo") if isinstance(item.get("todo"), Mapping) else {}
+        if todo_id and str(todo.get("id") or "") == todo_id:
+            return dict(item)
+    return {}
+
+
+def _profile_id_for_subagent_packet(
+    packet: Mapping[str, Any],
+    *,
+    state: Mapping[str, Any],
+    work_item: Mapping[str, Any],
+) -> str:
+    todo = work_item.get("todo") if isinstance(work_item.get("todo"), Mapping) else {}
+    profile_id = str(todo.get("profile_id") or packet.get("profile_id") or "")
+    if profile_id:
+        return profile_id
+    todo_id = str(packet.get("todo_id") or "")
+    for row in state.get("task_todos") or []:
+        if isinstance(row, Mapping) and str(row.get("id") or "") == todo_id:
+            return str(row.get("profile_id") or "")
+    return ""
+
+
+def project_task_subagent_history_entry(
+    packet: Mapping[str, Any],
+    *,
+    state: Mapping[str, Any],
+    work_items: Iterable[Mapping[str, Any]],
+) -> dict[str, Any]:
+    work_item = _work_item_for_packet(packet, work_items)
+    profile_id = _profile_id_for_subagent_packet(packet, state=state, work_item=work_item)
+    limits = state.get("task_limits") if isinstance(state.get("task_limits"), Mapping) else {}
+    default_timeout_ms = int(limits.get("subagent_timeout_ms") or 180_000)
+    timeout_ms = int(work_item.get("timeout_ms") or packet.get("timeout_ms") or default_timeout_ms)
+    tool_policy_hash = str(packet.get("tool_policy_hash") or "")
+    if not tool_policy_hash and profile_id:
+        policy_state = dict(state)
+        policy_state.setdefault("browser_access_mode", "off")
+        tool_policy_hash = canonical_hash({
+            "profile_id": profile_id,
+            "tools": list(_permitted_profile_tools(policy_state, profile_id)),
+        })
+    status = _normalize_subagent_history_status(str(packet.get("status") or "failed"))
+    projection: dict[str, Any] = {
+        "todo_id": str(packet.get("todo_id") or ""),
+        "attempt": max(1, int(packet.get("attempt") or 1)),
+        "dispatch_id": str(packet.get("dispatch_id") or ""),
+        "execution_key": str(packet.get("execution_key") or packet.get("work_id") or ""),
+        "profile_id": profile_id,
+        "status": status,
+        "timeout_ms": timeout_ms,
+    }
+    for optional_key in ("artifact_ids", "usage", "error", "tool_policy_hash"):
+        if optional_key == "tool_policy_hash":
+            if tool_policy_hash:
+                projection[optional_key] = tool_policy_hash
+            continue
+        value = packet.get(optional_key)
+        if value not in (None, [], {}):
+            projection[optional_key] = value
+    return projection
+
+
 async def _record_result_packets(state: Dict[str, Any], config: RunnableConfig) -> list[Dict[str, Any]]:
     packets = [packet for packet in state.get("task_result_packets") or [] if isinstance(packet, dict)]
     return await services_from_config(config, state).record_result_packets(packets)
@@ -2128,8 +2220,10 @@ async def deep_coordinator(state: Dict[str, Any], config: RunnableConfig) -> Dic
     else:
         route = "fail"
         reason = "no_todos"
-    subagent_history = list(state.get("task_subagent_history") or [])
-    subagent_history.extend(packets)
+    subagent_history = [
+        project_task_subagent_history_entry(packet, state=state, work_items=work_items)
+        for packet in packets
+    ]
     update = {
         **context_update,
         "task_todos": todos,
