@@ -20,7 +20,6 @@ def _packet(*, dispatch_id="dispatch-1", work_id="work-1", todo_id="todo-1", att
         "status": status,
         "todo_id": todo_id,
         "profile_id": "document_researcher",
-        "artifact_ids": ["art-1"],
         "usage": {"model_calls": 1},
     }
 
@@ -90,13 +89,14 @@ async def test_task_subagent_history_delta_persists_subagent_run(test_session_ma
         "profile_id": raw["profile_id"],
         "status": raw["status"],
         "timeout_ms": 180_000,
-        "artifact_ids": raw["artifact_ids"],
         "usage": raw["usage"],
     }
+    operation_id = "coordinator-wave"
+    attempt_id = f"{run.id}:attempt:1"
     delta = TaskOrchestrationDelta(
-        event_id=f"{run.id}:subagent-history",
-        attempt_id=f"{run.id}:attempt:1",
-        operation_id="coordinator-wave",
+        event_id=f"{attempt_id}:operation:{operation_id}:result",
+        attempt_id=attempt_id,
+        operation_id=operation_id,
         idempotency_key=f"subagent-history:{uuid.uuid4()}",
         observed_task_version=task.version,
         observed_plan_revision=0,
