@@ -18,6 +18,34 @@ from runtime_protocol.errors import RuntimeError as AgentRuntimeError
 T = TypeVar("T")
 Compactor = Callable[[str], Awaitable[tuple[str, Mapping[str, Any]]]]
 
+BROWSER_RESEARCHER_PROFILE_ID = "browser_researcher"
+
+
+def select_concurrency_limited_eligible(
+    eligible: list[dict[str, Any]],
+    todos: list[dict[str, Any]],
+    *,
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Pick up to *limit* eligible todos respecting in-flight browser serialization."""
+    browser_running = any(
+        str(todo.get("profile_id") or "") == BROWSER_RESEARCHER_PROFILE_ID
+        and str(todo.get("status") or "") == "running"
+        for todo in todos
+    )
+    selected: list[dict[str, Any]] = []
+    browser_selected = False
+    for todo in eligible:
+        if len(selected) >= max(0, int(limit)):
+            break
+        profile_id = str(todo.get("profile_id") or "")
+        if profile_id == BROWSER_RESEARCHER_PROFILE_ID:
+            if browser_running or browser_selected:
+                continue
+            browser_selected = True
+        selected.append(todo)
+    return selected
+
 
 @dataclass(frozen=True)
 class PlanRevisionRecord:
@@ -502,9 +530,10 @@ class RuntimeExecutionServices(DeepResearchExecutionServices):
                     for dependency_id in dependencies[str(todo["id"])] )
         ]
         eligible.sort(key=lambda todo: (-int(todo.get("priority") or 0), str(todo["id"])))
+        claim_batch = select_concurrency_limited_eligible(eligible, todos, limit=limit)
 
         ready: list[TodoRecord] = []
-        for value in eligible[:max(0, int(limit))]:
+        for value in claim_batch:
             previous_status = str(value.get("status") or "pending")
             attempt = int(value.get("attempt") or 0)
             max_attempts = max(1, int(value.get("max_attempts") or 2))

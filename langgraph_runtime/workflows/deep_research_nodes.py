@@ -28,6 +28,7 @@ from langgraph_runtime.workflows.runtime_invocation import (
 from langgraph_runtime.workflows.parallel_runtime import parallel_retryable_error
 from langgraph_runtime.workflows.cancellation import ChatRunCancellationRequested
 from langgraph_runtime.workflows.deep_research_execution import (
+    BROWSER_RESEARCHER_PROFILE_ID,
     TodoRecord,
     run_cancellable,
     services_from_config,
@@ -263,6 +264,9 @@ BROWSER_MCP_TOOL_NAMES = frozenset({
 DEEP_NODE_SUBAGENT = "deep_research_subagent"
 DEEP_NODE_COORDINATOR = "deep_coordinator"
 DEEP_NODE_SYNTHESIZER = "deep_task_synthesizer"
+_DEEP_SCHEDULER_SUCCESS_STATUSES = frozenset({"completed", "skipped", "completed_with_warnings"})
+_DEEP_SCHEDULER_NON_TERMINAL_STATUSES = frozenset({"pending", "ready", "running"})
+_DEEP_SCHEDULER_MAX_IDLE_PASSES = 3
 DEEP_NODE_CRITIC = "evidence_critic"
 DEEP_RESEARCH_POLICY = get_deep_research_policy()
 
@@ -1282,6 +1286,80 @@ Previous candidate (untrusted, bounded): {candidate[:12000]}
     return planner_update
 
 
+def _scheduler_todo_dependencies_satisfied(todo: TodoRecord, todos_by_id: Mapping[str, TodoRecord]) -> bool:
+    raw = todo.dependency_ids_json or []
+    dependency_ids = [str(value) for value in raw]
+    return all(
+        str(todos_by_id[dependency_id].status) in _DEEP_SCHEDULER_SUCCESS_STATUSES
+        for dependency_id in dependency_ids
+        if dependency_id in todos_by_id
+    )
+
+
+def _scheduler_schedulable_todos(todos: Iterable[TodoRecord]) -> list[TodoRecord]:
+    materialized = list(todos)
+    todos_by_id = {todo.id: todo for todo in materialized}
+    return [
+        todo for todo in materialized
+        if todo.status in {"pending", "ready"}
+        and _scheduler_todo_dependencies_satisfied(todo, todos_by_id)
+    ]
+
+
+def _scheduler_browser_researcher_running(todos: Iterable[TodoRecord]) -> bool:
+    return any(
+        todo.profile_id == BROWSER_RESEARCHER_PROFILE_ID and todo.status == "running"
+        for todo in todos
+    )
+
+
+def _scheduler_held_back_only_by_running_browser(schedulable: list[TodoRecord], todos: list[TodoRecord]) -> bool:
+    if not schedulable:
+        return False
+    if not _scheduler_browser_researcher_running(todos):
+        return False
+    return all(todo.profile_id == BROWSER_RESEARCHER_PROFILE_ID for todo in schedulable)
+
+
+def _raise_scheduler_no_progress(
+    *,
+    todos: list[TodoRecord],
+    schedulable: list[TodoRecord],
+    idle_passes: int,
+) -> None:
+    raise AgentRuntimeError(
+        "deep_research_scheduler_no_progress",
+        "The deep research scheduler could not dispatch work while non-terminal todos remain.",
+        retryable=False,
+        details={
+            "idle_passes": idle_passes,
+            "non_terminal_todo_ids": [todo.id for todo in todos if todo.status in _DEEP_SCHEDULER_NON_TERMINAL_STATUSES],
+            "schedulable_todo_ids": [todo.id for todo in schedulable],
+            "running_browser_researcher": _scheduler_browser_researcher_running(todos),
+        },
+    )
+
+
+def _guard_scheduler_no_progress(
+    state: Dict[str, Any],
+    *,
+    todos: list[TodoRecord],
+    work_items: list[dict[str, Any]],
+) -> int:
+    if work_items:
+        return 0
+    non_terminal = [todo for todo in todos if todo.status in _DEEP_SCHEDULER_NON_TERMINAL_STATUSES]
+    if not non_terminal:
+        return 0
+    schedulable = _scheduler_schedulable_todos(todos)
+    if schedulable and not _scheduler_held_back_only_by_running_browser(schedulable, todos):
+        _raise_scheduler_no_progress(todos=todos, schedulable=schedulable, idle_passes=0)
+    idle_passes = int(state.get("task_scheduler_idle_passes") or 0) + 1
+    if idle_passes >= _DEEP_SCHEDULER_MAX_IDLE_PASSES:
+        _raise_scheduler_no_progress(todos=todos, schedulable=schedulable, idle_passes=idle_passes)
+    return idle_passes
+
+
 async def deep_task_scheduler(state: Dict[str, Any], config: RunnableConfig) -> Dict[str, Any]:
     services = services_from_config(config, state)
     limits = state.get("task_limits") if isinstance(state.get("task_limits"), dict) else {}
@@ -1300,32 +1378,33 @@ async def deep_task_scheduler(state: Dict[str, Any], config: RunnableConfig) -> 
             "task_budget_usage": budget_snapshot,
             "task_budget_boundary": boundary or {},
             "task_course_corrections": corrections,
+            "task_scheduler_idle_passes": 0,
         }
+    task_id = str(state.get("agent_task_id") or "")
+    web_search_mode = _task_web_search_mode(state)
+    browser_mode = _task_browser_access_mode(state)
+    todos_all = await services.list_todos(task_id)
+    if web_search_mode == "off":
+        web_ids = [
+            todo.id for todo in todos_all
+            if todo.profile_id == "web_researcher" and todo.status in {"pending", "ready"}
+        ]
+        if web_ids:
+            await services.block_todos(task_id, web_ids, reason="external_research_disabled_for_task")
+            todos_all = await services.list_todos(task_id)
+    if browser_mode == "off":
+        browser_ids = [
+            todo.id for todo in todos_all
+            if todo.profile_id == BROWSER_RESEARCHER_PROFILE_ID and todo.status in {"pending", "ready"}
+        ]
+        if browser_ids:
+            await services.block_todos(task_id, browser_ids, reason="browser_access_disabled_for_task")
+            todos_all = await services.list_todos(task_id)
     ready = await services.schedule_ready(
-        str(state.get("agent_task_id") or ""),
+        task_id,
         limit=min(int(limits.get("max_concurrency", 4)), int(limits.get("max_fanout", 4))),
     )
-    web_todos = [todo for todo in ready if todo.profile_id == "web_researcher"]
-    web_search_mode = _task_web_search_mode(state)
-    if web_todos and web_search_mode == "off":
-        await services.block_todos(str(state.get("agent_task_id") or ""), [todo.id for todo in web_todos], reason="external_research_disabled_for_task")
-        ready = [todo for todo in ready if todo.profile_id != "web_researcher"]
-    browser_mode = _task_browser_access_mode(state)
-    browser_todos = [todo for todo in ready if todo.profile_id == "browser_researcher"]
-    if browser_todos and browser_mode == "off":
-        await services.block_todos(
-            str(state.get("agent_task_id") or ""),
-            [todo.id for todo in browser_todos],
-            reason="browser_access_disabled_for_task",
-        )
-        ready = [todo for todo in ready if todo.profile_id != "browser_researcher"]
-    todos_all = await services.list_todos(str(state.get("agent_task_id") or ""))
-    if any(todo.profile_id == "browser_researcher" and todo.status == "running" for todo in todos_all):
-        ready = [todo for todo in ready if todo.profile_id != "browser_researcher"]
-    elif len([todo for todo in ready if todo.profile_id == "browser_researcher"]) > 1:
-        first_browser = next(todo for todo in ready if todo.profile_id == "browser_researcher")
-        ready = [todo for todo in ready if todo.profile_id != "browser_researcher"] + [first_browser]
-    todos = todos_all
+    todos = await services.list_todos(task_id)
     all_todo_ids = sorted(str(todo.id) for todo in todos)
     todo_positions = {todo_id: index + 1 for index, todo_id in enumerate(all_todo_ids)}
     plan_revision = int(state.get("task_plan_revision") or 1)
@@ -1381,11 +1460,13 @@ async def deep_task_scheduler(state: Dict[str, Any], config: RunnableConfig) -> 
                 "ordinal": item["ordinal"],
                 "attempt": max(1, int(todo.get("attempt") or 1)),
             })
+    idle_passes = _guard_scheduler_no_progress(state, todos=todos, work_items=work_items)
     return {
         "task_todos": [_todo_payload(todo) for todo in todos],
         "task_work_items": work_items,
         "task_controller_route": "dispatch" if work_items else "control",
         "task_budget_usage": dict(await services.budget_snapshot()),
+        "task_scheduler_idle_passes": idle_passes,
     }
 
 

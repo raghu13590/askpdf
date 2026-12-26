@@ -323,6 +323,7 @@ class RouterRagState(TypedDict, total=False):
     task_budget_usage: Dict[str, Any]
     task_controller_route: str
     task_controller_reason: str
+    task_scheduler_idle_passes: int
     task_pause_requested: bool
     task_cancel_requested: bool
     task_draft_metadata: Dict[str, Any]

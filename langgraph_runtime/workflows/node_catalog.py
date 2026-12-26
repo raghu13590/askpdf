@@ -912,7 +912,15 @@ _DEEP_NODE_FLOW_METADATA = {
     ),
     NODE_DEEP_TASK_SCHEDULER: (
         ["agent_task_id", "task_todos", "task_limits", "task_plan_revision", "web_search_mode", "task_budget_usage"],
-        ["task_todos", "task_work_items", "task_controller_route", "task_budget_usage", "task_budget_boundary"],
+        [
+            "task_todos",
+            "task_work_items",
+            "task_controller_route",
+            "task_budget_usage",
+            "task_budget_boundary",
+            "task_course_corrections",
+            "task_scheduler_idle_passes",
+        ],
         SPAN_CONTROL,
     ),
     NODE_DEEP_RESEARCH_SUBAGENT: (

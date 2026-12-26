@@ -264,6 +264,30 @@ async def test_scheduler_enforces_dependencies_and_deterministic_priority():
 
 
 @pytest.mark.asyncio
+async def test_schedule_ready_serializes_browser_researcher_todos():
+    services = _services([
+        {"id": "b1", "profile_id": "browser_researcher", "status": "pending", "priority": 100, "dependency_ids": [], "attempt": 0, "max_attempts": 2},
+        {"id": "b2", "profile_id": "browser_researcher", "status": "pending", "priority": 90, "dependency_ids": [], "attempt": 0, "max_attempts": 2},
+    ])
+    batch = await services.schedule_ready("task-1", limit=4)
+    assert [todo.id for todo in batch] == ["b1"]
+    statuses = {row["id"]: row["status"] for row in services.state["task_todos"]}
+    assert statuses == {"b1": "running", "b2": "pending"}
+
+
+@pytest.mark.asyncio
+async def test_schedule_ready_holds_browser_when_one_already_running():
+    services = _services([
+        {"id": "b1", "profile_id": "browser_researcher", "status": "running", "priority": 100, "dependency_ids": [], "attempt": 1, "max_attempts": 2},
+        {"id": "b2", "profile_id": "browser_researcher", "status": "pending", "priority": 90, "dependency_ids": [], "attempt": 0, "max_attempts": 2},
+    ])
+    batch = await services.schedule_ready("task-1", limit=4)
+    assert batch == []
+    statuses = {row["id"]: row["status"] for row in services.state["task_todos"]}
+    assert statuses == {"b1": "running", "b2": "pending"}
+
+
+@pytest.mark.asyncio
 async def test_scheduler_blocks_dependents_of_failed_prerequisites():
     services = _services([
         {"id": "first", "status": "failed", "dependency_ids": []},
