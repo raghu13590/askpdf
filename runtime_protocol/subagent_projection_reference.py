@@ -34,11 +34,11 @@ def reference_subagent_change_packet(
     profile_id: str = "document_researcher",
     status: str = "completed",
     timeout_ms: int = 180_000,
-    artifact_ids: tuple[str, ...] = ("art-1",),
     usage: Mapping[str, Any] | None = None,
     tool_policy_hash: str = "5aeac6974392a8bf819682225e8c28eeb210ebac41206be47a17c8894fb8b4ed",
+    artifact_ids: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
-    return {
+    packet = {
         "todo_id": todo_id,
         "attempt": attempt,
         "dispatch_id": dispatch_id,
@@ -47,9 +47,11 @@ def reference_subagent_change_packet(
         "status": status,
         "timeout_ms": timeout_ms,
         "usage": dict(usage or {"model_calls": 1}),
-        "artifact_ids": list(artifact_ids),
         "tool_policy_hash": tool_policy_hash,
     }
+    if artifact_ids is not None:
+        packet["artifact_ids"] = list(artifact_ids)
+    return packet
 
 
 DB_PROJECTION_REFERENCE_PACKET = reference_subagent_change_packet(timeout_ms=180_000)
