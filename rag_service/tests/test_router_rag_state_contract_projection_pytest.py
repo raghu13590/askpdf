@@ -1,19 +1,9 @@
 from __future__ import annotations
 
-import os
-import sys
 import uuid
-from pathlib import Path
 
 import pytest
 from sqlalchemy import select
-
-_REPO_ROOT = Path(os.environ.get("ASKPDF_REPO_DIR", Path(__file__).resolve().parents[2]))
-_LANGGRAPH_ROOT = _REPO_ROOT / "langgraph_runtime"
-if str(_LANGGRAPH_ROOT.parent) not in sys.path:
-    sys.path.insert(0, str(_LANGGRAPH_ROOT.parent))
-
-from langgraph_runtime.workflows.deep_research_nodes import project_task_subagent_history_entry
 
 from app.db.models_sqlmodel import AgentRun, AgentTaskEvent, AgentTaskSubagentRun, AgentTaskTodo, AgentWorkflow
 from app.services import agent_task_repository as repository
@@ -89,20 +79,18 @@ async def test_task_subagent_history_delta_persists_subagent_run(test_session_ma
                 required=True,
             ))
 
-    packet = project_task_subagent_history_entry(
-        _packet(),
-        state={
-            "task_todos": [{"id": "todo-1", "profile_id": "document_researcher", "attempt": 1}],
-            "task_limits": {"subagent_timeout_ms": 180_000},
-            "task_enabled_profiles": ["document_researcher"],
-        },
-        work_items=[{
-            "dispatch_id": "dispatch-1",
-            "execution_key": "work-1",
-            "timeout_ms": 180_000,
-            "todo": {"id": "todo-1", "profile_id": "document_researcher"},
-        }],
-    )
+    raw = _packet()
+    packet = {
+        "todo_id": raw["todo_id"],
+        "attempt": raw["attempt"],
+        "dispatch_id": raw["dispatch_id"],
+        "execution_key": raw["execution_key"],
+        "profile_id": raw["profile_id"],
+        "status": raw["status"],
+        "timeout_ms": 180_000,
+        "artifact_ids": raw["artifact_ids"],
+        "usage": raw["usage"],
+    }
     delta = TaskOrchestrationDelta(
         event_id=f"{run.id}:subagent-history",
         attempt_id=f"{run.id}:attempt:1",
