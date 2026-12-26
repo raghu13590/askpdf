@@ -88,6 +88,27 @@ def test_validate_navigation_url_still_blocks_private_resolution_with_allowlist(
     assert exc.value.code == "browser_url_blocked"
 
 
+def test_validate_navigation_url_rejects_benchmark_supernet_allowlist(monkeypatch):
+    _url_policy.reset_allowed_resolved_cidr_cache_for_tests()
+    monkeypatch.setenv("BROWSER_CAPTURE_ALLOWED_RESOLVED_CIDRS", "198.16.0.0/14")
+
+    def _public(host, port, *args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", _public)
+    with pytest.raises(BrowserUrlPolicyError) as exc:
+        validate_navigation_url("https://example.com/")
+    assert exc.value.code == "browser_url_policy_misconfigured"
+
+
+def test_validate_navigation_url_fails_closed_on_invalid_ipv6_allowlist_entry(monkeypatch):
+    _url_policy.reset_allowed_resolved_cidr_cache_for_tests()
+    monkeypatch.setenv("BROWSER_CAPTURE_ALLOWED_RESOLVED_CIDRS", "not-valid-ipv6::/64")
+    with pytest.raises(BrowserUrlPolicyError) as exc:
+        validate_navigation_url("https://example.com/")
+    assert exc.value.code == "browser_url_policy_misconfigured"
+
+
 def test_validate_navigation_url_fails_closed_on_invalid_allowlist_cidr(monkeypatch):
     _url_policy.reset_allowed_resolved_cidr_cache_for_tests()
     monkeypatch.setenv("BROWSER_CAPTURE_ALLOWED_RESOLVED_CIDRS", "not-a-cidr")

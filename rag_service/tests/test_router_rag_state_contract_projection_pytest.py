@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import replace
 
 import pytest
 from sqlalchemy import select
@@ -8,20 +9,10 @@ from sqlalchemy import select
 from app.db.models_sqlmodel import AgentRun, AgentTaskEvent, AgentTaskSubagentRun, AgentTaskTodo, AgentWorkflow
 from app.services import agent_task_repository as repository
 from app.services.agent_task_runtime_projection import apply_runtime_task_delta
-from runtime_protocol.contracts import TaskOrchestrationDelta
-
-
-def _packet(*, dispatch_id="dispatch-1", work_id="work-1", todo_id="todo-1", attempt=1, status="completed"):
-    return {
-        "dispatch_id": dispatch_id,
-        "execution_key": work_id,
-        "work_id": work_id,
-        "attempt": attempt,
-        "status": status,
-        "todo_id": todo_id,
-        "profile_id": "document_researcher",
-        "usage": {"model_calls": 1},
-    }
+from runtime_protocol.subagent_projection_reference import (
+    DB_PROJECTION_REFERENCE_PACKET,
+    reference_task_orchestration_delta,
+)
 
 
 @pytest.mark.asyncio
@@ -80,30 +71,14 @@ async def test_task_subagent_history_delta_persists_subagent_run(test_session_ma
                 required=True,
             ))
 
-    raw = _packet()
-    packet = {
-        "todo_id": raw["todo_id"],
-        "attempt": raw["attempt"],
-        "dispatch_id": raw["dispatch_id"],
-        "execution_key": raw["execution_key"],
-        "profile_id": raw["profile_id"],
-        "status": raw["status"],
-        "timeout_ms": 180_000,
-        "usage": raw["usage"],
-    }
-    operation_id = "coordinator-wave"
-    attempt_id = f"{run.id}:attempt:1"
-    delta = TaskOrchestrationDelta(
-        event_id=f"{attempt_id}:operation:{operation_id}:result",
-        attempt_id=attempt_id,
-        operation_id=operation_id,
+    packet = dict(DB_PROJECTION_REFERENCE_PACKET)
+    delta = replace(
+        reference_task_orchestration_delta(
+            run_id=run.id,
+            task_version=task.version,
+            packet=packet,
+        ),
         idempotency_key=f"subagent-history:{uuid.uuid4()}",
-        observed_task_version=task.version,
-        observed_plan_revision=0,
-        subagent_changes=(packet,),
-        budget_usage={},
-        pending_interrupt={"operation": "clear"},
-        result={"status": "running"},
     )
     await apply_runtime_task_delta(task_id=task.id, agent_run_id=run.id, delta=delta)
 

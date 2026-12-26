@@ -2001,8 +2001,10 @@ def _normalize_subagent_history_status(raw: str) -> str:
     status = str(raw or "failed")
     if status in _TERMINAL_SUBAGENT_HISTORY_STATUSES:
         return status
-    if status in {"completed_with_warnings", "skipped"}:
+    if status == "completed_with_warnings":
         return "completed"
+    if status == "skipped":
+        return "cancelled"
     return "failed"
 
 
@@ -2059,11 +2061,9 @@ def project_task_subagent_history_entry(
     timeout_ms = int(work_item.get("timeout_ms") or packet.get("timeout_ms") or default_timeout_ms)
     tool_policy_hash = str(packet.get("tool_policy_hash") or "")
     if not tool_policy_hash and profile_id:
-        policy_state = dict(state)
-        policy_state.setdefault("browser_access_mode", "off")
         tool_policy_hash = canonical_hash({
             "profile_id": profile_id,
-            "tools": list(_permitted_profile_tools(policy_state, profile_id)),
+            "tools": list(_permitted_profile_tools(state, profile_id)),
         })
     status = _normalize_subagent_history_status(str(packet.get("status") or "failed"))
     projection: dict[str, Any] = {

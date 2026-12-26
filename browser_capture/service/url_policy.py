@@ -49,11 +49,8 @@ def _networks_overlap(
 def _benchmark_resolved_network(
     network: ipaddress.IPv4Network | ipaddress.IPv6Network,
 ) -> bool:
-    """True when an explicit allowlist entry may only cover benchmark/doc-prefix space."""
-    return (
-        network.subnet_of(_CLOUD_AGENT_RESOLVED_BLOCK)
-        or _CLOUD_AGENT_RESOLVED_BLOCK.subnet_of(network)
-    )
+    """True when an explicit allowlist entry is a benchmark-CIDR subnet (not a supernet)."""
+    return network.subnet_of(_CLOUD_AGENT_RESOLVED_BLOCK)
 
 
 def _forbidden_allowlist_network(network: ipaddress.IPv4Network | ipaddress.IPv6Network) -> bool:
@@ -89,11 +86,18 @@ def _load_allowed_resolved_networks() -> tuple[ipaddress.IPv4Network | ipaddress
                     "browser_url_policy_misconfigured",
                     f"Allowed-CIDR entry {piece!r} must not include loopback, link-local, metadata, or RFC1918 ranges.",
                 )
+            if _networks_overlap(network, _CLOUD_AGENT_RESOLVED_BLOCK) and not network.subnet_of(
+                _CLOUD_AGENT_RESOLVED_BLOCK
+            ):
+                raise BrowserUrlPolicyError(
+                    "browser_url_policy_misconfigured",
+                    f"Allowed-CIDR entry {piece!r} must be a subnet of {_CLOUD_AGENT_RESOLVED_BLOCK}, not a supernet.",
+                )
             networks.append(network)
     except BrowserUrlPolicyError as exc:
         _ALLOWED_RESOLVED_NETWORKS_ERROR = exc
         raise
-    except ValueError as exc:
+    except (ValueError, TypeError) as exc:
         err = BrowserUrlPolicyError(
             "browser_url_policy_misconfigured",
             "BROWSER_CAPTURE_ALLOWED_RESOLVED_CIDRS is invalid.",

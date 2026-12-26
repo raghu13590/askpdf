@@ -292,7 +292,11 @@ class RouterRagState(TypedDict, total=False):
     dispatch_aggregator_id: str
     dispatch_mode: Literal["serial", "parallel"]
     dispatch_id: str
+    dispatch_node_id: str
     dispatch_visit: int
+    dispatch_started_epoch_ms: int
+    dispatch_deadline_epoch_ms: int
+    dispatch_proposal_signature: str
     work_item: WorkerWorkItem
     work_items: List[WorkerWorkItem]
     work_item_proposals: List[Dict[str, Any]]
