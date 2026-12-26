@@ -222,6 +222,7 @@ API_TEST_FILES = [
     "test_browser_capture_session_lock_pytest.py",
     "test_interrupt_contract_normalize_pytest.py",
     "test_browser_url_policy_pytest.py",
+    "test_router_rag_state_contract_projection_pytest.py",
     "test_file_chunks_api_pytest.py",
     "test_embedding_projection_api_pytest.py",
     "test_project_lifecycle_api_pytest.py",
