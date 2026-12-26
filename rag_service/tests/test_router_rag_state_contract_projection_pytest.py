@@ -72,6 +72,8 @@ async def test_task_subagent_history_delta_persists_subagent_run(test_session_ma
                 task_id=task.id,
                 id="todo-1",
                 title="Collect evidence",
+                description="Gather supporting sources",
+                completion_criteria="At least one cited artifact",
                 profile_id="document_researcher",
                 status="running",
                 attempt=1,
