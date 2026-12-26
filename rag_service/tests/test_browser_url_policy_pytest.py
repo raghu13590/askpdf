@@ -94,3 +94,58 @@ def test_validate_navigation_url_fails_closed_on_invalid_allowlist_cidr(monkeypa
     with pytest.raises(BrowserUrlPolicyError) as exc:
         validate_navigation_url("https://example.com/")
     assert exc.value.code == "browser_url_policy_misconfigured"
+
+
+@pytest.mark.parametrize(
+    "cidr",
+    [
+        "0.0.0.0/0",
+        "0.0.0.0/8",
+        "10.0.0.0/8",
+        "100.64.0.0/10",
+        "127.0.0.0/8",
+        "169.254.0.0/16",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "::1/128",
+        "fe80::/10",
+        "fc00::/7",
+    ],
+)
+def test_validate_navigation_url_rejects_forbidden_allowlist_cidrs(monkeypatch, cidr):
+    _url_policy.reset_allowed_resolved_cidr_cache_for_tests()
+    monkeypatch.setenv("BROWSER_CAPTURE_ALLOWED_RESOLVED_CIDRS", cidr)
+
+    def _public(host, port, *args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", _public)
+    with pytest.raises(BrowserUrlPolicyError) as exc:
+        validate_navigation_url("https://example.com/")
+    assert exc.value.code == "browser_url_policy_misconfigured"
+
+
+def test_validate_navigation_url_accepts_benchmark_subnet_allowlist(monkeypatch):
+    _url_policy.reset_allowed_resolved_cidr_cache_for_tests()
+    monkeypatch.setenv("BROWSER_CAPTURE_ALLOWED_RESOLVED_CIDRS", "198.18.128.0/24")
+
+    def _arxiv_mapped(host, port, *args, **kwargs):
+        if host == "arxiv.org":
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("198.18.128.7", port))]
+        raise socket.gaierror(f"unexpected host: {host}")
+
+    monkeypatch.setattr(socket, "getaddrinfo", _arxiv_mapped)
+    assert validate_navigation_url("https://arxiv.org/abs/1706.03762") == "https://arxiv.org/abs/1706.03762"
+
+
+def test_validate_navigation_url_blocks_loopback_resolution_even_with_allowlist(monkeypatch):
+    _url_policy.reset_allowed_resolved_cidr_cache_for_tests()
+    monkeypatch.setenv("BROWSER_CAPTURE_ALLOWED_RESOLVED_CIDRS", "198.18.0.0/15")
+
+    def _loopback(host, port, *args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", _loopback)
+    with pytest.raises(BrowserUrlPolicyError) as exc:
+        validate_navigation_url("https://example.com/")
+    assert exc.value.code == "browser_url_blocked"

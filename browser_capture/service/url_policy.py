@@ -37,11 +37,34 @@ _ALLOWED_RESOLVED_NETWORKS: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network,
 _ALLOWED_RESOLVED_NETWORKS_ERROR: BrowserUrlPolicyError | None = None
 
 
+def _networks_overlap(
+    left: ipaddress.IPv4Network | ipaddress.IPv6Network,
+    right: ipaddress.IPv4Network | ipaddress.IPv6Network,
+) -> bool:
+    if left.version != right.version:
+        return False
+    return left.subnet_of(right) or right.subnet_of(left)
+
+
+def _benchmark_resolved_network(
+    network: ipaddress.IPv4Network | ipaddress.IPv6Network,
+) -> bool:
+    """True when an explicit allowlist entry may only cover benchmark/doc-prefix space."""
+    return (
+        network.subnet_of(_CLOUD_AGENT_RESOLVED_BLOCK)
+        or _CLOUD_AGENT_RESOLVED_BLOCK.subnet_of(network)
+    )
+
+
 def _forbidden_allowlist_network(network: ipaddress.IPv4Network | ipaddress.IPv6Network) -> bool:
     for forbidden in _FORBIDDEN_ALLOWLIST_NETWORKS:
-        if network.subnet_of(forbidden) or forbidden.subnet_of(network):
+        if _networks_overlap(network, forbidden):
             return True
-    return network.is_private or network.is_loopback or network.is_link_local or network.is_reserved
+    if network.is_loopback or network.is_link_local or network.is_reserved:
+        return True
+    if network.is_private and not _benchmark_resolved_network(network):
+        return True
+    return False
 
 
 def _load_allowed_resolved_networks() -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
@@ -82,12 +105,17 @@ def _load_allowed_resolved_networks() -> tuple[ipaddress.IPv4Network | ipaddress
 
 
 def _address_blocked(address: ipaddress.IPv4Address | ipaddress.IPv6Address, *, resolved_hostname: bool) -> bool:
-    if address.is_private or address.is_loopback or address.is_link_local or address.is_reserved:
+    if address.is_loopback or address.is_link_local:
         return True
     if address in _CLOUD_AGENT_RESOLVED_BLOCK:
         if resolved_hostname:
             allowed = _load_allowed_resolved_networks()
-            return not (allowed and any(address in network for network in allowed))
+            if allowed and any(address in network for network in allowed):
+                return False
+        return True
+    if address.is_private or address.is_reserved:
+        return True
+    if getattr(address, "is_multicast", False):
         return True
     return False
 
