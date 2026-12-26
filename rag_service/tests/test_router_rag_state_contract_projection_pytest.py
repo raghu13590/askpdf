@@ -95,5 +95,6 @@ async def test_task_subagent_history_delta_persists_subagent_run(test_session_ma
     assert subagent.profile_id == "document_researcher"
     assert subagent.status == "completed"
     assert subagent.todo_id == "todo-1"
+    assert subagent.tool_policy_hash == packet["tool_policy_hash"]
     assert events
     assert events[0].todo_id == "todo-1"

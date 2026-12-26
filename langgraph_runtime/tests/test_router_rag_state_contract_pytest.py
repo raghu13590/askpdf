@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from pathlib import Path
 
 import pytest
 from langgraph.checkpoint.memory import InMemorySaver
@@ -10,29 +9,21 @@ from langgraph.types import Command
 
 from langgraph_runtime import router_runtime
 from langgraph_runtime.adapter import _result_from_graph
+from langgraph_runtime.graph import NodeRegistry
 from langgraph_runtime.time_utils import iso_utc_z, utc_now
 from langgraph_runtime.workflows import deep_research_nodes
+from langgraph_runtime.workflows.enums import WorkflowNodeType
 from langgraph_runtime.workflows.node_catalog import NODE_CATALOG
+from langgraph_runtime.workflows.router_rag_state_contract import UndeclaredRouterRagStateWriteError
 from langgraph_runtime.workflows.state import RouterRagState, merge_task_subagent_history
 from langgraph_runtime.workflows.deep_research_nodes import project_task_subagent_history_entry
-from langgraph_runtime.workflows.state_contract_scan import collect_all_registered_node_state_writes
 from runtime_protocol.subagent_projection_reference import (
     DB_PROJECTION_REFERENCE_PACKET,
     assert_subagent_change_matches_reference,
     normalize_subagent_change,
-    reference_subagent_change_packet,
 )
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
 _STATE_ANNOTATIONS = set(RouterRagState.__annotations__)
-_IGNORED_STATE_KEYS = frozenset({"workflow_budget"})
-_NODE_RETURN_SCAN_FILES = (
-    "langgraph_runtime/graph.py",
-    "langgraph_runtime/workflows/deep_research_nodes.py",
-    "langgraph_runtime/workflows/answer_nodes.py",
-    "langgraph_runtime/workflows/auto_nodes.py",
-    "langgraph_runtime/workflows/hitl_runtime.py",
-)
 
 
 def test_node_catalog_channels_are_declared_on_router_rag_state():
@@ -45,25 +36,21 @@ def test_node_catalog_channels_are_declared_on_router_rag_state():
     assert not missing, "undeclared RouterRagState channels:\n" + "\n".join(sorted(missing))
 
 
-def test_registered_node_entrypoints_only_write_declared_router_rag_state_keys():
-    writes = collect_all_registered_node_state_writes(_REPO_ROOT, _NODE_RETURN_SCAN_FILES)
-    undeclared: list[str] = []
-    for location, keys in sorted(writes.items()):
-        for key in sorted(keys):
-            if key in _IGNORED_STATE_KEYS:
-                continue
-            if key not in _STATE_ANNOTATIONS:
-                undeclared.append(f"{location}:{key}")
-    assert not undeclared, "undeclared RouterRagState writes from nodes:\n" + "\n".join(undeclared)
+@pytest.mark.asyncio
+async def test_bound_registry_node_rejects_undeclared_state_writes():
+    registry = NodeRegistry()
+    original_planner = registry._nodes["planner"]
 
+    async def bad_planner(_state, _config):
+        return {"not_a_router_rag_state_channel": True}
 
-def test_structural_scan_would_fail_if_task_subagent_history_removed_from_state():
-    writes = collect_all_registered_node_state_writes(_REPO_ROOT, _NODE_RETURN_SCAN_FILES)
-    coordinator_keys = writes.get("deep_research_nodes.py:deep_coordinator", set())
-    assert "task_subagent_history" in coordinator_keys
-    declared_without = _STATE_ANNOTATIONS - {"task_subagent_history"}
-    leaked = coordinator_keys - declared_without - _IGNORED_STATE_KEYS
-    assert leaked == {"task_subagent_history"}
+    registry._nodes["planner"] = bad_planner
+    try:
+        bound = registry.get_for_spec({"id": "planner", "type": "planner"})
+        with pytest.raises(UndeclaredRouterRagStateWriteError, match="not_a_router_rag_state_channel"):
+            await bound({}, {"configurable": {"thread_id": "contract-reject"}})
+    finally:
+        registry._nodes["planner"] = original_planner
 
 
 def _raw_result_packet(
@@ -133,13 +120,13 @@ def _coordinator_invoke_state(**overrides):
         "task_work_items": [{
             "dispatch_id": "dispatch-1",
             "execution_key": "work-1",
-            "timeout_ms": 120_000,
+            "timeout_ms": 180_000,
             "todo": {"id": "todo-1", "profile_id": "document_researcher", "attempt": 1},
         }],
         "task_result_packets": [],
         "task_result_warnings": [],
         "task_result_gaps": [],
-        "task_limits": {"subagent_timeout_ms": 120_000},
+        "task_limits": {"subagent_timeout_ms": 180_000},
         "task_enabled_profiles": ["document_researcher"],
         "question": "test",
         "browser_access_mode": "off",
@@ -179,7 +166,7 @@ async def test_compiled_router_rag_state_coordinator_preserves_subagent_history(
     assert history["todo_id"] == "todo-1"
     assert history["profile_id"] == "document_researcher"
     assert history["status"] == "completed"
-    assert history["timeout_ms"] == 120_000
+    assert history["timeout_ms"] == 180_000
 
 
 @pytest.mark.asyncio
@@ -222,67 +209,55 @@ async def test_compiled_graph_retains_subagent_history_across_two_coordinator_wa
 
     history_by_todo = {row["todo_id"]: row for row in result.get("task_subagent_history") or []}
     assert set(history_by_todo) == {"todo-1", "todo-2"}
-    assert history_by_todo["todo-1"]["timeout_ms"] == 120_000
+    assert history_by_todo["todo-1"]["timeout_ms"] == 180_000
     assert history_by_todo["todo-2"]["timeout_ms"] == 95_000
 
 
-def test_adapter_subagent_changes_match_db_projection_reference():
-    packet = project_task_subagent_history_entry(
-        _raw_result_packet(),
-        state={
-            **_coordinator_invoke_state(),
-            "task_limits": {"subagent_timeout_ms": 180_000},
-        },
-        work_items=[{
-            "dispatch_id": "dispatch-1",
-            "execution_key": "work-1",
-            "timeout_ms": 180_000,
-            "todo": {"id": "todo-1", "profile_id": "document_researcher"},
-        }],
-    )
-    assert_subagent_change_matches_reference(
-        normalize_subagent_change(packet),
-        DB_PROJECTION_REFERENCE_PACKET,
-    )
-    runtime_result = _result_from_graph({
-        "status": "completed",
-        "agent_task_id": "task-1",
-        "agent_run_id": "run-1",
-        "task_subagent_history": [packet],
-        "task_todos": [{"id": "todo-1", "status": "completed"}],
-    })
-    changes = runtime_result.orchestration_delta.subagent_changes
-    assert_subagent_change_matches_reference(
-        normalize_subagent_change(changes[0]),
-        DB_PROJECTION_REFERENCE_PACKET,
-    )
+@pytest.mark.asyncio
+async def test_compiled_coordinator_and_adapter_match_db_projection_reference(monkeypatch: pytest.MonkeyPatch):
+    services_by_state: dict[int, _CoordinatorServices] = {}
 
+    def services_factory(_config, state):
+        return services_by_state.setdefault(id(state), _CoordinatorServices(state))
 
-def test_adapter_subagent_changes_match_reference_contract():
-    packet = project_task_subagent_history_entry(
-        _raw_result_packet(),
-        state=_coordinator_invoke_state(),
-        work_items=[{
-            "dispatch_id": "dispatch-1",
-            "execution_key": "work-1",
-            "timeout_ms": 120_000,
-            "todo": {"id": "todo-1", "profile_id": "document_researcher"},
-        }],
+    monkeypatch.setattr(deep_research_nodes, "services_from_config", services_factory)
+
+    registry = NodeRegistry()
+
+    async def worker(_state):
+        return {
+            "task_result_packets": [_raw_result_packet()],
+            "task_work_items": [],
+        }
+
+    graph = StateGraph(RouterRagState)
+    graph.add_node("worker", worker)
+    graph.add_node(
+        "coordinator",
+        registry.get_for_spec({
+            "id": "coordinator",
+            "type": WorkflowNodeType.DEEP_COORDINATOR.value,
+        }),
     )
-    reference = reference_subagent_change_packet(timeout_ms=120_000)
-    assert_subagent_change_matches_reference(normalize_subagent_change(packet), reference)
+    graph.add_edge(START, "worker")
+    graph.add_edge("worker", "coordinator")
+    graph.add_edge("coordinator", END)
+    result = await graph.compile().ainvoke(_coordinator_invoke_state())
+
+    assert len(result.get("task_subagent_history") or []) == 1
+    history_entry = normalize_subagent_change(result["task_subagent_history"][0])
+    assert_subagent_change_matches_reference(history_entry, DB_PROJECTION_REFERENCE_PACKET)
 
     runtime_result = _result_from_graph({
         "status": "completed",
         "agent_task_id": "task-1",
         "agent_run_id": "run-1",
-        "task_subagent_history": [packet],
+        "task_subagent_history": result["task_subagent_history"],
         "task_todos": [{"id": "todo-1", "status": "completed"}],
     })
     assert runtime_result.orchestration_delta is not None
-    changes = runtime_result.orchestration_delta.subagent_changes
-    assert len(changes) == 1
-    assert_subagent_change_matches_reference(normalize_subagent_change(changes[0]), reference)
+    adapter_change = normalize_subagent_change(runtime_result.orchestration_delta.subagent_changes[0])
+    assert_subagent_change_matches_reference(adapter_change, DB_PROJECTION_REFERENCE_PACKET)
 
 
 def test_skipped_subagent_packets_project_to_cancelled_history():
@@ -315,32 +290,36 @@ async def test_compiled_router_rag_state_preserves_budget_and_canvas_channels():
 
 @pytest.mark.asyncio
 async def test_dispatch_deadline_survives_compiled_graph_pause_resume(monkeypatch: pytest.MonkeyPatch):
+    registry = NodeRegistry()
     now = utc_now()
-    deadline = int((now + timedelta(minutes=5)).timestamp() * 1000)
-    started = int(now.timestamp() * 1000)
-
-    async def seed(_state):
-        return {
-            "dispatch_id": "dispatch-1",
-            "dispatch_deadline_epoch_ms": deadline,
-            "dispatch_started_epoch_ms": started,
-            "dispatch_node_id": "serial_dispatch",
-            "work_item": {
-                "dispatch_id": "dispatch-1",
-                "worker_node_id": "web_worker",
-                "worker_type": "web_worker",
-            },
-        }
 
     graph = StateGraph(RouterRagState)
-    graph.add_node("seed", seed)
-    graph.add_edge(START, "seed")
-    graph.add_edge("seed", END)
+    graph.add_node(
+        "serial_dispatch",
+        registry.get_for_spec({"id": "serial_dispatch", "type": WorkflowNodeType.SERIAL_DISPATCH.value}),
+    )
+    graph.add_edge(START, "serial_dispatch")
+    graph.add_edge("serial_dispatch", END)
     checkpointer = InMemorySaver()
     app = graph.compile(checkpointer=checkpointer)
     config = {"configurable": {"thread_id": "dispatch-deadline-contract"}}
-    seeded = await app.ainvoke({}, config=config)
-    assert seeded["dispatch_deadline_epoch_ms"] == deadline
+    seeded = await app.ainvoke({
+        "agent_run_id": "run-dispatch-deadline",
+        "question": "dispatch deadline contract",
+        "use_web_search": True,
+        "available_worker_nodes": [{"id": "web_worker", "type": "web_worker"}],
+        "work_item_proposals": [{
+            "worker_node_id": "web_worker",
+            "worker_type": "web_worker",
+            "query": "dispatch deadline contract",
+            "timeout_ms": 60_000,
+        }],
+    }, config=config)
+    deadline = seeded["dispatch_deadline_epoch_ms"]
+    started = seeded["dispatch_started_epoch_ms"]
+    assert deadline > 0
+    assert started > 0
+    assert seeded.get("work_items")
 
     monkeypatch_now = now
     monkeypatch.setattr(router_runtime, "utc_now", lambda: monkeypatch_now)

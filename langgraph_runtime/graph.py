@@ -148,6 +148,7 @@ from langgraph_runtime.workflows.trace import (
     selected_and_skipped_workers,
 )
 from langgraph_runtime.workflows.auto_limit_errors import AutoLimitExceeded
+from langgraph_runtime.workflows.router_rag_state_contract import enforce_node_return
 from langgraph_runtime.workflows.state import (
     RouterRagState,
     check_visit_budget as _check_visit_budget,
@@ -314,10 +315,12 @@ class NodeRegistry:
                 action = str((decision or {}).get("action") if isinstance(decision, dict) else decision or "")
                 if action not in {"approve", "resume"}:
                     raise AgentRuntimeError("runtime_interrupt_mismatch", "The task pause gate requires an approve or resume decision")
-                return {
+                pause_update = {
                     "task_pause_requested": False,
                     "hitl_gate_route": "approve" if action == "resume" else action,
                 }
+                enforce_node_return(pause_update, node_id=node_id, node_type=node_type)
+                return pause_update
             return _task_pause_gate
         metadata = get_node_type_metadata(node_type)
         capabilities = list(metadata.get("capabilities") or node_type_capabilities(node_type))
@@ -515,6 +518,7 @@ class NodeRegistry:
                 cancellation_checker,
                 {**state, **accounted_update},
             )
+            enforce_node_return(accounted_update, node_id=node_id, node_type=node_type)
             return accounted_update
 
         return _bound_node
@@ -571,7 +575,7 @@ class NodeRegistry:
                 await sink.emit(f"worker.{status}", event_data)
             elif studio_queue is not None:
                 await studio_queue.put({"event": f"worker.{status}", "data": event_data})
-            return worker_terminal_delta(
+            terminal_update = worker_terminal_delta(
                 item,
                 status=status,
                 attempt=attempt,
@@ -579,6 +583,12 @@ class NodeRegistry:
                 errors=[error_payload],
                 completed_at=iso_utc_z(utc_now()),
             )
+            enforce_node_return(
+                terminal_update,
+                node_id=node_id,
+                node_type="parallel_error_handler",
+            )
+            return terminal_update
 
         return _handler
 
