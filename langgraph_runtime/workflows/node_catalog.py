@@ -657,7 +657,7 @@ _NODE_CATALOG_METADATA: Dict[str, Dict[str, Any]] = {
     },
     NODE_PLANNER: {
         "state_reads": ["question", "pre_fetch_bundle", "use_web_search", "client_timezone", "client_locale", "client_now_iso"],
-        "state_writes": ["route", "route_reason", "execution_plan", "clarification_options"],
+        "state_writes": ["route", "route_reason", "execution_plan", "clarification_options", "normalization_notes"],
         "prompt_slots": [NODE_PLANNER],
         "context_policy": {"mode": POLICY_PLAN, "input_budget": BUDGET_BOUNDED_PREFETCH, "output_budget": BUDGET_DECISION},
         "observability": {

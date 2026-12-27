@@ -277,6 +277,7 @@ class RouterRagState(TypedDict, total=False):
     evidence_packets: List[Dict[str, Any]]
     hitl_interrupt_counts: Dict[str, int]
     execution_plan: List[str]
+    normalization_notes: List[str]
     replans: int
     replan_count: int
     replan_reason: str
