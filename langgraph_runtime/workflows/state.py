@@ -111,6 +111,40 @@ def consume_task_result_packets(identities: List[str]) -> Dict[str, List[str]]:
     return {TASK_RESULT_PACKET_CONSUME_KEY: list(dict.fromkeys(identities))}
 
 
+def task_subagent_history_identity(value: Any) -> str:
+    """Stable identity for one subagent history projection row."""
+
+    if not isinstance(value, dict):
+        raise ValueError("task subagent history entry must be an object")
+    todo_id = str(value.get("todo_id") or "")
+    dispatch_id = str(value.get("dispatch_id") or "")
+    execution_key = str(value.get("execution_key") or value.get("work_id") or "")
+    try:
+        attempt = int(value.get("attempt") or 1)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("task subagent history entry is missing a valid attempt") from exc
+    if attempt < 1:
+        raise ValueError("task subagent history attempt must be positive")
+    if not todo_id or not dispatch_id or not execution_key:
+        raise ValueError("task subagent history entry is missing todo/dispatch/execution identity")
+    return f"subagent|{todo_id}|{attempt}|{dispatch_id}|{execution_key}"
+
+
+def merge_task_subagent_history(left: List[Any], right: List[Any]) -> List[Any]:
+    """Upsert subagent history projections so coordinator retries update rows in place."""
+
+    merged: Dict[str, Dict[str, Any]] = {
+        task_subagent_history_identity(item): dict(item)
+        for item in (left or [])
+        if isinstance(item, dict)
+    }
+    for item in right or []:
+        if not isinstance(item, dict):
+            continue
+        merged[task_subagent_history_identity(item)] = dict(item)
+    return list(merged.values())
+
+
 def merge_task_result_packets(left: List[Any], right: Any) -> List[Any]:
     """Append new packets and explicitly remove packets acknowledged by a coordinator."""
 
@@ -243,6 +277,7 @@ class RouterRagState(TypedDict, total=False):
     evidence_packets: List[Dict[str, Any]]
     hitl_interrupt_counts: Dict[str, int]
     execution_plan: List[str]
+    normalization_notes: List[str]
     replans: int
     replan_count: int
     replan_reason: str
@@ -258,7 +293,11 @@ class RouterRagState(TypedDict, total=False):
     dispatch_aggregator_id: str
     dispatch_mode: Literal["serial", "parallel"]
     dispatch_id: str
+    dispatch_node_id: str
     dispatch_visit: int
+    dispatch_started_epoch_ms: int
+    dispatch_deadline_epoch_ms: int
+    dispatch_proposal_signature: str
     work_item: WorkerWorkItem
     work_items: List[WorkerWorkItem]
     work_item_proposals: List[Dict[str, Any]]
@@ -312,6 +351,7 @@ class RouterRagState(TypedDict, total=False):
     task_work_item: Dict[str, Any]
     task_work_items: List[Dict[str, Any]]
     task_result_packets: Annotated[List[Dict[str, Any]], merge_task_result_packets]
+    task_subagent_history: Annotated[List[Dict[str, Any]], merge_task_subagent_history]
     task_artifact_manifest: List[Dict[str, Any]]
     task_evidence_manifest: List[Dict[str, Any]]
     task_evidence_gaps: List[str]
@@ -321,6 +361,15 @@ class RouterRagState(TypedDict, total=False):
     task_result_gaps: List[str]
     task_memory_snapshot: Dict[str, Any]
     task_budget_usage: Dict[str, Any]
+    task_budget_boundary: Dict[str, Any]
+    task_budget_review_route: str
+    task_provisional_synthesis_failed: Dict[str, Any]
+    task_canvas_publish_required: bool
+    task_canvas_publish_failed: Dict[str, Any]
+    agent_error: Dict[str, Any]
+    attachment_scope_decline: Optional[str]
+    selected_tool_name: Optional[str]
+    auto_limit_notice: str
     task_controller_route: str
     task_controller_reason: str
     task_scheduler_idle_passes: int

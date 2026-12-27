@@ -314,10 +314,7 @@ def _result_from_graph(
             ],
             "subagent_changes": [
                 _public_value(dict(value))
-                for value in (
-                    list(result.get("task_subagent_history") or [])
-                    or list(result.get("task_result_packets") or [])
-                )
+                for value in list(result.get("task_subagent_history") or [])
                 if isinstance(value, Mapping)
             ],
             "budget_usage": _public_value(dict(result.get("task_budget_usage") or {})),

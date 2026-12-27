@@ -280,6 +280,9 @@ services:
     depends_on:
       fake-llm:
         condition: service_healthy
+  browser-capture:
+    environment:
+      BROWSER_CAPTURE_ALLOWED_RESOLVED_CIDRS: 198.18.0.0/15
 volumes:
   frontend_next: null
 x-llm-via-host-proxy:

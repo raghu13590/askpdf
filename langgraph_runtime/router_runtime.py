@@ -341,7 +341,14 @@ def _resume_command(
             "dispatch_id": dispatch_id,
             "deadline_epoch_ms": new_deadline,
         }
-    return Command(resume={str(interrupt["interrupt_id"]): interrupt.get("decision") or {}}, update=update or None)
+    from langgraph_runtime.workflows.router_rag_state_contract import enforce_node_return
+
+    command = Command(
+        resume={str(interrupt["interrupt_id"]): interrupt.get("decision") or {}},
+        update=update or None,
+    )
+    enforce_node_return(command, node_id="_resume_command", node_type="resume")
+    return command
 
 def _without_runtime_keys(result: Dict[str, Any]) -> Dict[str, Any]:
     cleaned = dict(result)
